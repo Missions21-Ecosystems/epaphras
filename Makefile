@@ -1,5 +1,9 @@
 .DEFAULT_GOAL := help
-DC := docker compose
+# A second instance with its own settings and state:
+#   make up ENV=.env.shop PROJECT=epaphras-shop
+ENV ?= .env
+PROJECT ?= epaphras
+DC := EPAPHRAS_ENV=$(ENV) docker compose -p $(PROJECT)
 PY := python3
 
 .PHONY: help up down logs restart test preview once send-now resend mailpit-test
@@ -7,11 +11,11 @@ PY := python3
 help: ## Show targets
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-.env:
-	cp example.env .env
-	@echo "created .env from example.env — fill it in"; exit 1
+$(ENV):
+	cp example.env $(ENV)
+	@echo "created $(ENV) from example.env — fill it in"; exit 1
 
-up: .env ## Build and start the service in the background
+up: $(ENV) ## Build and start the service in the background
 	$(DC) up -d --build
 
 down: ## Stop the service (state is kept in the volume)
@@ -26,16 +30,16 @@ logs: ## Follow the service log
 test: ## Run the unit tests
 	$(PY) -m unittest discover -s tests -v
 
-preview: .env ## Read the mailbox read-only and write the digest to data/preview/ (sends nothing, changes nothing)
-	DATA_DIR=./data $(PY) -m epaphras --dry-run
+preview: $(ENV) ## Read the mailbox read-only and write the digest to data/preview/ (sends nothing, changes nothing)
+	DATA_DIR=./data $(PY) -m epaphras --env $(ENV) --dry-run
 
-once: .env ## One poll + digest if due, using the container's state volume
+once: $(ENV) ## One poll + digest if due, using the container's state volume
 	$(DC) run --rm epaphras --once
 
-send-now: .env ## One poll + send the digest now regardless of DIGEST_TIME
+send-now: $(ENV) ## One poll + send the digest now regardless of DIGEST_TIME
 	$(DC) run --rm epaphras --once --now
 
-resend: .env ## Rebuild the last digest from stored reports and send it again
+resend: $(ENV) ## Rebuild the last digest from stored reports and send it again
 	$(DC) run --rm epaphras --resend
 
 mailpit-test: ## Digest the test fixtures and deliver it to a local Mailpit (localhost:1025)

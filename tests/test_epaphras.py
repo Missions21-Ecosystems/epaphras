@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from epaphras import analyze, extract, plain, render  # noqa: E402
+from epaphras import analyze, bounce, delivery, extract, plain, render  # noqa: E402
 from epaphras import mail  # noqa: E402
 from epaphras import __main__ as main_mod  # noqa: E402
 from epaphras.__main__ import build_digest, digest_due, fully_handled, ingest  # noqa: E402
@@ -239,7 +239,7 @@ class FlowTests(unittest.TestCase):
         msg = MIMEMultipart()
         msg.attach(MIMEApplication(fixture("google.zip"), "zip", Name="g.zip"))
         ingest(store, msg.as_bytes())
-        self.assertEqual(store.last_digest_items(), ([], [], []))
+        self.assertEqual(store.last_digest_items(), ([], [], [], []))
         c = cfg()
         first = build_digest(c, store)
         store.record_digest(first[0]["Subject"], c.forward_to, *first[1])
@@ -384,7 +384,7 @@ class ProcessedActionTests(unittest.TestCase):
         self.assertFalse(fully_handled("reports=1 dup=0 bad=1 forensic=0"))
         self.assertFalse(fully_handled("no-report"))
 
-    def run_poll(self, c):
+    def run_poll(self, c, extra=None):
         good = MIMEMultipart()
         good["Subject"] = "Report"
         good.attach(MIMEApplication(fixture("yahoo.xml.gz"), "gzip", Name="y.xml.gz"))
@@ -395,7 +395,7 @@ class ProcessedActionTests(unittest.TestCase):
         human["Subject"] = "Question about DMARC"
         human["From"] = "someone@example.net"
         human.set_content("hi")
-        msgs = {1: good.as_bytes(), 2: bad.as_bytes(), 3: human.as_bytes()}
+        msgs = {1: good.as_bytes(), 2: bad.as_bytes(), 3: human.as_bytes(), **(extra or {})}
         done, deleted = [], []
 
         class Box:
@@ -438,7 +438,7 @@ class ProcessedActionTests(unittest.TestCase):
         self.assertEqual(done, [1])
         self.assertEqual(deleted, [])
         self.assertIn("Could not read attachment", notes)
-        self.assertIn("Left in INBOX (no DMARC report in it): “Question about DMARC”", notes)
+        self.assertIn("Left in INBOX (no DMARC report or bounce in it): “Question about DMARC”", notes)
 
     def test_inbox_cleanup_deletes_only_non_report_mail(self):
         done, deleted, notes = self.run_poll(cfg(processed_action="keep", inbox_cleanup=True))
@@ -530,3 +530,215 @@ class PlainSummaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BounceTests(unittest.TestCase):
+    def classified(self, name):
+        return bounce.classify_message(extract.parse_message(fixture(name)))
+
+    def test_standard_dsn_two_recipients(self):
+        c = self.classified("bounce-postfix.eml")
+        self.assertEqual(c.kind, "bounce")
+        got = {(x.recipient, x.status, x.category, x.sender_domain, x.parsed_from) for x in c.bounces}
+        self.assertEqual(got, {("gone@example.com", "5.1.1", bounce.NO_MAILBOX, "example.org", "dsn"),
+                               ("staff@example.net", "5.7.1", bounce.BLOCKLIST, "example.org", "dsn")})
+        self.assertEqual(c.bounces[0].original_subject, "A new prayer letter is waiting")
+        self.assertIn("User unknown", c.bounces[0].diagnostic)  # folded lines joined
+
+    def test_any_sending_domain(self):
+        # Filed under the original From's domain, not the bounce mailbox's.
+        c = self.classified("bounce-auth.eml")
+        self.assertEqual([(x.sender_domain, x.category) for x in c.bounces], [("example.com", bounce.AUTH)])
+        self.assertEqual(c.bounces[0].original_subject, "December news")
+
+    def test_plain_text_exim_bounce(self):
+        c = self.classified("bounce-exim.eml")
+        got = [(x.recipient, x.action, x.status, x.category, x.parsed_from) for x in c.bounces]
+        self.assertEqual(got, [("nobody@example.net", "failed", "5.1.1", bounce.NO_MAILBOX, "text"),
+                               ("full@example.edu", "failed", "5.2.2", bounce.MAILBOX_FULL, "text")])
+        self.assertEqual({x.sender for x in c.bounces}, {"no-reply@example.org"})
+
+    def test_delay_warning_and_autoreply(self):
+        c = self.classified("bounce-delayed.eml")
+        self.assertEqual([(x.action, x.category, x.permanent) for x in c.bounces], [("delayed", bounce.TEMPORARY, False)])
+        self.assertEqual(self.classified("autoreply.eml").kind, "autoreply")
+
+    def test_success_notice_is_not_a_bounce(self):
+        raw = fixture("bounce-delayed.eml").replace(b"Action: delayed", b"Action: delivered")
+        self.assertEqual(bounce.classify_message(extract.parse_message(raw)).kind, "success")
+
+    def test_ordinary_mail_is_not_a_bounce(self):
+        msg = EmailMessage()
+        msg["From"] = "person@example.net"
+        msg["Subject"] = "Re: your letter"
+        msg.set_content("Thanks!")
+        self.assertEqual(bounce.classify_message(msg).kind, "none")
+
+    def test_classify(self):
+        cases = [
+            ("5.1.1", "550 5.1.1 user unknown", "failed", bounce.NO_MAILBOX),
+            ("", "550 Host or domain name not found. Name service error", "failed", bounce.BAD_DOMAIN),
+            ("5.1.1", "550 5.1.1 domain does not exist", "failed", bounce.BAD_DOMAIN),
+            ("5.2.1", "550 5.2.1 The email account that you tried to reach is disabled", "failed", bounce.DISABLED),
+            ("4.2.2", "452 4.2.2 The email account is over quota", "delayed", bounce.MAILBOX_FULL),
+            ("5.7.26", "550 5.7.26 unauthenticated email is not accepted due to domain's DMARC policy", "failed", bounce.AUTH),
+            ("5.7.1", "550 5.7.1 Service unavailable, Client host [192.0.2.1] blocked using Spamhaus", "failed", bounce.BLOCKLIST),
+            ("5.7.1", "550 5.7.1 [S3150] Unfortunately, messages from [192.0.2.1] weren't sent", "failed", bounce.BLOCKLIST),
+            ("5.7.1", "550 5.7.1 Our system has detected that this message is likely unsolicited mail", "failed", bounce.SPAM),
+            ("4.7.28", "421 4.7.28 unusual rate of unsolicited mail", "delayed", bounce.RATE),
+            ("5.3.4", "552 5.3.4 Message size exceeds fixed limit", "failed", bounce.TOO_LARGE),
+            ("", "421 try again later", "delayed", bounce.TEMPORARY),
+            ("5.0.0", "550 relay not permitted", "failed", bounce.OTHER),
+        ]
+        for status, diag, action, want in cases:
+            self.assertEqual(bounce.classify(status, diag, action), want, diag)
+
+    def test_receiver_names(self):
+        self.assertEqual(bounce.receiver("gmail.com"), "Gmail / Google")
+        self.assertEqual(bounce.receiver("example.net", "example-net.mail.protection.outlook.com"),
+                         "Microsoft (Outlook, Hotmail, 365)")
+        self.assertEqual(bounce.receiver("example.net", "mx.example.net"), "example.net")
+
+    def test_ingest_and_digest(self):
+        store = Store(":memory:")
+        for name in ("bounce-postfix.eml", "bounce-auth.eml", "bounce-exim.eml", "bounce-delayed.eml"):
+            self.assertTrue(ingest(store, fixture(name)).startswith("bounces="), name)
+        self.assertEqual(ingest(store, fixture("autoreply.eml")), "autoreply")
+        self.assertTrue(fully_handled("bounces=2") and fully_handled("autoreply"))
+        self.assertFalse(fully_handled("bounce-unreadable"))
+        c = cfg()
+        msg_out, ids, text, html = build_digest(c, store)
+        self.assertEqual(msg_out["Subject"],
+                         "[Bounces] example.com, example.org: 2 action items — 5 bounces, 1 delayed")
+        self.assertIn("Bounce report digest", html)
+        self.assertIn("2 addresses can't receive mail from example.org", text)
+        self.assertEqual([p.get_filename() for p in msg_out.iter_attachments()], ["bounces.csv"])
+        csv_text = next(msg_out.iter_attachments()).get_content()
+        self.assertIn("gone@example.com", csv_text)
+        store.record_digest(msg_out["Subject"], c.forward_to, *ids)
+        self.assertIsNone(build_digest(c, store))
+        # The same address bounces again later: the next digest says so.
+        ingest(store, fixture("bounce-postfix.eml"))
+        _, _, text2, _ = build_digest(c, store)
+        self.assertIn("gone@example.com (address doesn't exist, bounced 1 time before", text2)
+        again = build_digest(c, store, store.last_digest_items())
+        self.assertEqual(again[0]["Subject"], msg_out["Subject"])
+
+    def test_bounces_off(self):
+        store = Store(":memory:")
+        self.assertEqual(ingest(store, fixture("bounce-postfix.eml"), bounces=False), "no-report")
+        self.assertEqual(ingest(store, fixture("autoreply.eml"), bounces=False), "no-report")
+
+    def test_bounced_digest_is_a_bounce_not_reports(self):
+        # A digest that bounced comes back with its report attachments inside.
+        original = MIMEMultipart()
+        original["From"] = "dmarc@example.org"
+        original["Subject"] = "[DMARC] example.org"
+        original.attach(MIMEApplication(fixture("google.zip"), "zip", Name="g.zip"))
+        dsn = fixture("bounce-auth.eml").decode()
+        dsn = dsn.replace("From: Example Com News <news@example.com>\r\nTo: reader@example.net\r\n"
+                          "Subject: December news\r\nDate: Tue, 01 Dec 2026 07:59:58 +0000\r\n"
+                          "Message-ID: <news1@example.com>\r\n\r\nHello.\r\n",
+                          original.as_string().replace("\n", "\r\n") + "\r\n")
+        store = Store(":memory:")
+        self.assertEqual(ingest(store, dsn.encode()), "bounces=1")
+        self.assertEqual(store.pending()[0], [])
+        self.assertEqual(store.pending()[3][0]["sender_domain"], "example.org")
+
+    def test_plain_points_have_no_jargon(self):
+        store = Store(":memory:")
+        for name in ("bounce-postfix.eml", "bounce-auth.eml", "bounce-exim.eml"):
+            ingest(store, fixture(name))
+        ds = delivery.summarize(delivery.rows_from(store.pending()[3]))
+        p = plain.summarize_plain([], [], ZoneInfo("UTC"), ds)
+        text = " ".join([p.headline, *p.points, p.todo])
+        for word in PlainSummaryTests.JARGON + ("5.1.1", "5.7"):
+            self.assertNotIn(word, text)
+        self.assertEqual(p.status, "bad")
+        self.assertIn("server that sends our email is on a spam blocklist", text)
+        self.assertIn("2 addresses we wrote to don't exist", text)
+
+    def test_poll_marks_bounces_done_and_notes_autoreplies(self):
+        done, deleted, notes = ProcessedActionTests().run_poll(
+            cfg(processed_action="keep"), {4: fixture("bounce-postfix.eml"), 5: fixture("autoreply.eml")})
+        self.assertEqual(done, [1, 4, 5])
+        self.assertIn("Set aside 1 automatic reply", notes)
+
+
+class MailboxesTests(unittest.TestCase):
+    BASE = {"EMAIL": "dmarc@example.org", "PASSWORD": "p", "FWD_REPORT_EMAIL": "you@example.org",
+            "IMAP_HOST": "mail.example.org", "PROCESSED_ACTION": "keep"}
+
+    def load(self, **env):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {**self.BASE, **env}, clear=True):
+            return Config.from_env()
+
+    def test_single_mailbox_by_default(self):
+        c = self.load()
+        self.assertEqual([m.email for m in c.mailboxes], ["dmarc@example.org"])
+        self.assertEqual(c.state_key, "INBOX")  # unchanged, so existing state still matches
+
+    def test_extra_mailbox_inherits_server_settings(self):
+        c = self.load(MAILBOXES="plh", PLH_EMAIL="no-reply@example.com", PLH_PASSWORD="q",
+                      PLH_PROCESSED_ACTION="delete", PLH_INBOX_CLEANUP="1")
+        main, plh = c.mailboxes
+        self.assertEqual((plh.name, plh.email, plh.password, plh.imap_user), ("PLH", "no-reply@example.com", "q",
+                                                                              "no-reply@example.com"))
+        self.assertEqual((plh.imap_host, plh.imap_port, plh.imap_folder), ("mail.example.org", 993, "INBOX"))
+        self.assertEqual((plh.processed_action, plh.inbox_cleanup, plh.bounces), ("delete", True, True))
+        self.assertEqual((main.processed_action, main.inbox_cleanup), ("keep", False))
+        self.assertEqual(plh.state_key, "no-reply@example.com/INBOX")
+        self.assertEqual(plh.forward_to, main.forward_to)  # one combined digest
+
+    def test_extra_mailbox_needs_its_login(self):
+        with self.assertRaises(SystemExit):
+            self.load(MAILBOXES="plh", PLH_EMAIL="no-reply@example.com")
+
+    def test_poll_all_keeps_state_per_mailbox_and_survives_a_failure(self):
+        c = self.load(MAILBOXES="plh,broken", PLH_EMAIL="no-reply@example.com", PLH_PASSWORD="q",
+                      BROKEN_EMAIL="x@example.net", BROKEN_PASSWORD="r")
+        inboxes = {"dmarc@example.org": {1: fixture("bounce-auth.eml")},
+                   "no-reply@example.com": {1: fixture("bounce-postfix.eml")}}  # same UID in both
+        polled = []
+
+        class Box:
+            uidvalidity = 1
+
+            def __init__(self, mb, readonly=False):
+                if mb.email not in inboxes:
+                    raise OSError("login failed")
+                self.msgs = inboxes[mb.email]
+                polled.append(mb.email)
+
+            def ensure_folder(self, f):
+                pass
+
+            def uids(self):
+                return list(self.msgs)
+
+            def fetch(self, uids):
+                return [(u, self.msgs[u]) for u in uids]
+
+            def done(self, uid):
+                pass
+
+            def delete(self, uid):
+                pass
+
+            def close(self):
+                pass
+
+        store = Store(":memory:")
+        orig = main_mod.mail.Mailbox
+        main_mod.mail.Mailbox = Box
+        try:
+            for _ in range(2):  # nothing new the second time
+                with self.assertLogs("epaphras", "ERROR"):
+                    main_mod.poll_all(c, store)
+        finally:
+            main_mod.mail.Mailbox = orig
+        self.assertEqual(polled, ["dmarc@example.org", "no-reply@example.com"] * 2)
+        self.assertEqual(len(store.pending()[3]), 3)  # both messages read once, though both are UID 1
+        self.assertEqual({r["sender_domain"] for r in store.pending()[3]}, {"example.com", "example.org"})

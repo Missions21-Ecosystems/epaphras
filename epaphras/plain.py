@@ -18,6 +18,7 @@ GOOD, OK, BAD = "good", "ok", "bad"
 
 HEADLINES = {
     GOOD: "All good: email sent in our name is checking out.",
+    "good-bounces": "Nothing serious: just a few full mailboxes or delivery delays.",
     OK: "Working fine, with a suggested improvement.",
     BAD: "Something needs attention.",
 }
@@ -158,17 +159,24 @@ def _domain_points(s: DomainSummary, tz) -> list[str]:
     return points
 
 
-def summarize_plain(summaries: list[DomainSummary], extra: list[Finding], tz) -> Plain:
-    findings = [f for s in summaries for f in s.findings] + extra
+def summarize_plain(summaries: list[DomainSummary], extra: list[Finding], tz, deliveries=()) -> Plain:
+    from .delivery import plain_points
+
+    findings = [f for s in summaries for f in s.findings] + extra + [f for d in deliveries for f in d.findings]
     actions = sum(1 for f in findings if f.severity == ACTION)
     reviews = sum(1 for f in findings if f.severity == REVIEW)
     status = BAD if actions else OK if reviews else GOOD
+    headline = HEADLINES[status]
+    if status == GOOD and deliveries and not summaries:
+        headline = HEADLINES["good-bounces"]
 
     points: list[str] = []
     for s in summaries:
         points += _domain_points(s, tz)
     if extra:
         points.append(f"We also received {_n(len(extra), 'alert')} about individual emails that failed the checks.")
+    for d in deliveries:
+        points += plain_points(d)
 
     if status == BAD:
         todo = (f"Please forward this email to whoever looks after our email or website settings (IT person, web "
@@ -179,4 +187,4 @@ def summarize_plain(summaries: list[DomainSummary], extra: list[Finding], tz) ->
                 "suggestions for them are in the details below.")
     else:
         todo = "No action needed."
-    return Plain(status, HEADLINES[status], points, todo)
+    return Plain(status, headline, points, todo)

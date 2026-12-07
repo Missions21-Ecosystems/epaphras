@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.1.0 — 2026-12-07
+
+- **Bounces.** With `BOUNCES=1` (default on) epaphras also reads bounces:
+  standard delivery status notifications (RFC 3464) and plain-text ones
+  (Exim and similar). Each failed recipient is filed under the domain that
+  sent the original email, whatever it is, and sorted into problems with how
+  we send (authentication, blocklists, spam, throttling: ACTION, grouped by
+  receiver), addresses to remove (REVIEW, with how often each has bounced
+  before), and full mailboxes / delays (FYI). The "In short" section covers
+  them in plain language and `bounces.csv` lists every one. Out-of-office
+  replies and delivery confirmations are set aside and counted in the notes.
+  A bounced digest is read as a bounce, never as reports.
+  **Upgrading:** bounces in your report mailbox used to be left unread (or
+  deleted with `INBOX_CLEANUP=1`); now they're reported and then handled per
+  `PROCESSED_ACTION`. Set `BOUNCES=0` for the old behaviour.
+- **More than one mailbox.** `MAILBOXES=NAME,...` adds mailboxes, each with
+  `NAME_EMAIL`/`NAME_PASSWORD` and optional per-mailbox IMAP and handling
+  settings (falling back to the main mailbox's). Everything goes into one
+  digest; a mailbox that can't be reached doesn't stop the others. The main
+  mailbox's saved state is unchanged.
+- `make … ENV=.env.x PROJECT=name` runs a second, separate instance (its own
+  settings and state volume), for digests to different people.
+- Digest titles: "Bounce report digest" with only bounces, "Email report
+  digest" with both; bounce-only subjects start `[Bounces]`.
+
 ## 1.0.0 — 2026-11-22
 
 - Renamed from `dmarcd` to **Epaphras**: Python package and command

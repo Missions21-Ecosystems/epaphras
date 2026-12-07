@@ -8,7 +8,7 @@ services:
     build: .
     image: epaphras:local
     restart: unless-stopped
-    env_file: .env
+    env_file: ${EPAPHRAS_ENV:-.env}
     volumes:
       - epaphras_data:/data
     # For testing against a local mail catcher on the host (SMTP_HOST=host.docker.internal).

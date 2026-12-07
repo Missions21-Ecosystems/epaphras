@@ -1,0 +1,32 @@
+Return-Path: <>
+From: Mail Delivery System <Mailer-Daemon@mx.example.org>
+To: no-reply@example.org
+Subject: Mail delivery failed: returning message to sender
+Date: Wed, 02 Dec 2026 12:00:00 +0000
+Message-ID: <exim1@mx.example.org>
+Auto-Submitted: auto-replied
+Content-Type: text/plain; charset=us-ascii
+
+This message was created automatically by mail delivery software.
+
+A message that you sent could not be delivered to one or more of its
+recipients. This is a permanent error. The following address(es) failed:
+
+  nobody@example.net
+    host mx.example.net [192.0.2.40]
+    SMTP error from remote mail server after RCPT TO:<nobody@example.net>:
+    550 5.1.1 The email account that you tried to reach does not exist.
+  full@example.edu
+    host mx.example.edu [192.0.2.41]
+    SMTP error from remote mail server after RCPT TO:<full@example.edu>:
+    552 5.2.2 Mailbox full: over quota
+
+------ This is a copy of the message, including all the headers. ------
+
+Return-path: <no-reply@example.org>
+From: Example Org <no-reply@example.org>
+To: undisclosed-recipients:;
+Subject: Your Prayer Partner invitation
+Date: Wed, 02 Dec 2026 11:59:58 +0000
+
+Body text.

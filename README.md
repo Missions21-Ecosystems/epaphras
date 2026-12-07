@@ -1,11 +1,14 @@
 # Epaphras
 
-**DMARC reports, read for you and explained in plain language.**
+**DMARC reports and bounces, read for you and explained in plain language.**
 
-A small service that watches the mailbox your DMARC aggregate reports go to,
-reads the reports (`.xml.gz`, `.zip` or `.xml`), and emails you a readable
-digest that says what, if anything, you need to fix — with a short,
-jargon-free summary on top for people who don't manage email systems.
+A small service that watches the mailboxes your DMARC aggregate reports and
+your bounces go to, reads them, and emails you a readable digest that says
+what, if anything, you need to fix — with a short, jargon-free summary on top
+for people who don't manage email systems. It reports for any domain: DMARC
+reports carry their domain, and bounces are filed under the domain the
+original email was sent from, so one instance can watch several mailboxes
+for several domains.
 
 *The name: Epaphras was the faithful messenger who brought Paul a report on
 how things stood in Colossae (Colossians 1:7–8). This one brings you the
@@ -53,6 +56,29 @@ reverse-DNS lookups of the sending IPs (turn those off with `RDNS=0`).
 
 Forensic (failure, `ruf`) reports are recognised and listed as action items.
 
+### Bounces
+
+With `BOUNCES=1` (the default), bounces in a watched mailbox are read too:
+standard delivery status notifications (RFC 3464) and the plain-text bounces
+some servers (e.g. Exim) send. Each failed recipient is filed under the
+domain that sent the original email and sorted into:
+
+- **Problems with how we send** (ACTION) — the receiver couldn't verify the
+  sender (SPF/DKIM/DMARC, reverse DNS), the sending server is on a blocklist
+  (Spamhaus, Microsoft's, …, named when the refusal says), mail refused as spam
+  or by policy, or throttled for volume. These affect everyone at that
+  receiver, so they're grouped by receiver (Gmail, Microsoft, Yahoo, …).
+- **Addresses to remove** (REVIEW) — the address or its domain doesn't
+  exist, or the mailbox is disabled. Listed with how many times each address
+  has bounced before.
+- **Full mailboxes and delays** (FYI) — temporary failures the sending
+  server is still retrying.
+
+The "In short" section says the same without jargon, and `bounces.csv` lists
+every bounce with the receiver's full message. Out-of-office replies and
+delivery confirmations are set aside (counted in the notes, then handled
+like a report email, per `PROCESSED_ACTION`).
+
 ## How it works
 
 1. Every `POLL_INTERVAL_SECONDS` it logs in over IMAP and reads messages it
@@ -63,16 +89,16 @@ Forensic (failure, `ruf`) reports are recognised and listed as action items.
    directly by receivers), or inside a forwarded message.
 3. Reports are stored once, keyed by reporter + report ID — reporters that
    resend the same report don't produce duplicates.
-4. Once a message's reports are saved, it is marked read and then kept, moved
-   to `IMAP_ARCHIVE_FOLDER`, or deleted, per `PROCESSED_ACTION`
-   (`keep` / `move` / `delete`; default `keep`). Messages without a DMARC
-   report, or with one that can't be read, are never moved or deleted — they
-   stay unread and the next digest mentions them — unless `INBOX_CLEANUP=1`
-   (for a no-reply, report-only mailbox), which deletes messages that contain
-   no DMARC report at all. Unreadable reports are kept either way, and the
-   digest lists what was deleted.
-5. A digest of everything not yet sent goes out after each check that found
-   reports, or once a day at `DIGEST_TIME`. If sending fails, it's retried on
+4. Once a message's reports (or bounce) are saved, it is marked read and then
+   kept, moved to `IMAP_ARCHIVE_FOLDER`, or deleted, per `PROCESSED_ACTION`
+   (`keep` / `move` / `delete`; default `keep`). Messages with nothing
+   epaphras reads, or with a report or bounce that can't be read, are never
+   moved or deleted — they stay unread and the next digest mentions them —
+   unless `INBOX_CLEANUP=1` (for a no-reply, report-only mailbox), which
+   deletes messages that contain nothing epaphras reads. Unreadable reports
+   are kept either way, and the digest lists what was deleted.
+5. A digest of everything not yet sent, from every mailbox, goes out after
+   each check that found reports or bounces, or once a day at `DIGEST_TIME`. If sending fails, it's retried on
    the next check; nothing is lost.
 
 ## Quick start (Docker)
@@ -124,6 +150,38 @@ that domain must authorise it (RFC 7489 §7.1), e.g. for reports about
 other.com._report._dmarc.example.org.  TXT  "v=DMARC1"
 ```
 
+## Watching more than one mailbox
+
+`EMAIL`/`PASSWORD` is the main mailbox (and, by default, the digest's
+sender). Add more with `MAILBOXES`, a comma-separated list of names, each
+with its own login:
+
+```
+MAILBOXES=SHOP,NEWS
+SHOP_EMAIL=no-reply@shop.example
+SHOP_PASSWORD=…
+NEWS_EMAIL=bounces@news.example
+NEWS_PASSWORD=…
+NEWS_IMAP_HOST=imap.other-provider.example   # optional; defaults to IMAP_HOST
+```
+
+Each mailbox can also set `NAME_IMAP_PORT`, `NAME_IMAP_SECURITY`,
+`NAME_IMAP_USER`, `NAME_IMAP_FOLDER`, `NAME_PROCESSED_ACTION`,
+`NAME_IMAP_ARCHIVE_FOLDER`, `NAME_INBOX_CLEANUP` and `NAME_BOUNCES`; anything
+left out falls back to the main mailbox's setting (the folder to `INBOX`).
+Everything goes into one digest to `FWD_REPORT_EMAIL`. If a mailbox can't be
+reached, the others are still read and it's retried next time. For separate
+digests to separate people, run a second instance with its own `.env` and
+data volume instead (`make up ENV=.env.shop PROJECT=epaphras-shop`).
+
+## Setting up a bounce mailbox
+
+Bounces go to the envelope sender (Return-Path) of the email that failed —
+usually the From address, unless your sending software sets a separate one.
+Make that address a real mailbox and list it in `MAILBOXES` (or make it the
+main one). If people also write to that address, leave `INBOX_CLEANUP=0`:
+their messages stay unread for you, and the digest mentions them.
+
 ## Security notes
 
 - The mailbox password lives in `.env` (never committed; see `.gitignore`).
@@ -134,10 +192,11 @@ other.com._report._dmarc.example.org.  TXT  "v=DMARC1"
 
 ## State
 
-`DATA_DIR/dmarc.sqlite` holds handled message UIDs, the stored reports (raw and
-XML), and the digests sent. Deleting it makes the service treat everything in
+`DATA_DIR/dmarc.sqlite` holds handled message UIDs (per mailbox), the stored
+reports (raw and XML), the bounces (recipient, reason and the original's
+subject; not the bounce messages themselves), and the digests sent. Deleting it makes the service treat everything in
 the folder as new.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Test fixtures are synthetic (`tests/make_fixtures.py`), using only reserved example domains and documentation IP ranges.
+MIT — see [LICENSE](LICENSE). Test fixtures (DMARC reports and bounces) are synthetic (`tests/make_fixtures.py`), using only reserved example domains and documentation IP ranges.

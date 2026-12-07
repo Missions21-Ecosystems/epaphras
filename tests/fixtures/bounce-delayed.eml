@@ -1,0 +1,32 @@
+Return-Path: <>
+From: MAILER-DAEMON@relay.example.net (Mail Delivery System)
+To: no-reply@example.org
+Subject: Delayed Mail (still being retried)
+Date: Thu, 03 Dec 2026 06:00:00 +0000
+Message-ID: <dsn3@relay.example.net>
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status; boundary="B3"
+
+--B3
+Content-Type: text/plain
+
+This is a warning only. The mail system will keep trying.
+
+--B3
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; relay.example.net
+
+Final-Recipient: rfc822; slow@example.edu
+Action: delayed
+Status: 4.4.1
+Diagnostic-Code: X-Postfix; connect to mx.example.edu[192.0.2.50]:25:
+    Connection timed out
+
+--B3
+Content-Type: text/rfc822-headers
+
+From: no-reply@example.org
+Subject: A new prayer letter is waiting
+
+--B3--

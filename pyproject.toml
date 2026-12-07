@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epaphras"
-version = "1.0.0"
-description = "Poll a DMARC report mailbox and email a human-readable digest with action items"
+version = "1.1.0"
+description = "Reads DMARC reports and bounces from a mailbox and emails a plain-language digest"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
